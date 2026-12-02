@@ -1,7 +1,8 @@
+
 import numpy as np
 
 from matrix_class import Matrix, ScheduleMatrix, ProductMatrix
-from product_list_class import Product
+from product_list_class import ProductList
 
 
 class BakerySimulator:
@@ -10,7 +11,7 @@ class BakerySimulator:
         self,
         num_stations,
         num_ovens,
-        products,
+        products: ProductList,
         demand,
         start_hour=7,
         end_hour=18,
@@ -20,12 +21,14 @@ class BakerySimulator:
         self.num_stations = num_stations
         self.num_ovens = num_ovens
 
-        self.products = {
-            product.id: product
-            for product in products
-        }
-
+        self.products = products
         self.num_products = len(products)
+
+        # Sprawdzenie ciągłości ID produktów.
+        if products.ids != list(range(1, self.num_products + 1)):
+            raise ValueError(
+                "ID produktów muszą być kolejnymi liczbami od 1"
+            )
 
         self.start_hour = start_hour
         self.end_hour = end_hour
@@ -73,7 +76,6 @@ class BakerySimulator:
         if np.any(b.data > self.num_products):
             raise ValueError("Nieznany produkt w harmonogramie b")
 
-        # Pierwszy slot pieców musi być pusty.
         if np.any(b.data[:, 0] != 0):
             raise ValueError("Pierwszy slot pieców musi być zerowy")
 
@@ -86,10 +88,7 @@ class BakerySimulator:
         T = self.num_slots
         K = self.num_products
 
-        # Liczba przygotowanych wsadów w każdym slocie.
         prepared = np.zeros((K, T), dtype=int)
-
-        # Liczba upieczonych wsadów w każdym slocie.
         baked = np.zeros((K, T), dtype=int)
 
         # Zliczanie przygotowanych wsadów.
@@ -102,7 +101,7 @@ class BakerySimulator:
                 if product_id != 0:
                     prepared[product_id - 1, t] += 1
 
-        # Zliczanie pieczonych wsadów.
+        # Zliczanie upieczonych wsadów.
         for t in range(T):
 
             for oven in range(self.num_ovens):
@@ -112,25 +111,20 @@ class BakerySimulator:
                 if product_id != 0:
                     baked[product_id - 1, t] += 1
 
-        # Macierz P: wsady dostępne na początku każdego slotu.
+        # P[t] oznacza liczbę wsadów dostępnych
+        # na początku slotu t.
         P = np.zeros((K, T), dtype=int)
-
-        # Stan magazynu wsadów po zakończeniu całego dnia.
-        prepared_end = np.zeros(K, dtype=int)
 
         for t in range(T):
 
-            # Na początku slotu mamy wsady z poprzednich slotów.
-            if t == 0:
-                P[:, t] = 0
-            else:
+            if t > 0:
                 P[:, t] = (
                     P[:, t - 1]
                     - baked[:, t - 1]
                     + prepared[:, t - 1]
                 )
 
-            # Nie można upiec więcej wsadów niż posiadamy.
+            # Kontrola dostępności wsadów.
             if np.any(baked[:, t] > P[:, t]):
 
                 product_index = np.argmax(
@@ -152,6 +146,7 @@ class BakerySimulator:
         )
 
         self.prepared_end = prepared_end
+
         self.unbaked = ProductMatrix(
             prepared_end.reshape(-1, 1),
             "Nieupieczone wsady"
@@ -169,9 +164,10 @@ class BakerySimulator:
         K = self.num_products
         T = self.num_slots
 
-        # Macierze sprzedaży i magazynu.
-        R = np.zeros((K, T), dtype=float)
-        S = np.zeros((K, T), dtype=float)
+        # Dodatkowa kolumna oznacza stan po ostatnim slocie.
+        R = np.zeros((K, T + 1), dtype=int)
+
+        S = np.zeros((K, T), dtype=int)
 
         for k in range(K):
 
@@ -179,25 +175,22 @@ class BakerySimulator:
 
             for t in range(T):
 
-                # Stan magazynu z poprzedniego slotu.
-                previous_stock = 0 if t == 0 else R[k, t - 1]
-
-                # Liczba produktów dostępnych do sprzedaży.
-                available = (
-                    previous_stock
-                    + self.B[k, t] * product.batch_size
-                )
-
-                # Faktyczna sprzedaż.
+                # Sprzedaż tylko z magazynu dostępnego
+                # na początku slotu.
                 sold = min(
                     self.D[k, t],
-                    available
+                    R[k, t]
                 )
 
                 S[k, t] = sold
 
-                # Pozostały magazyn.
-                R[k, t] = available - sold
+                # Produkty upieczone w slocie t
+                # są dostępne dopiero w slocie t+1.
+                R[k, t + 1] = (
+                    R[k, t]
+                    - sold
+                    + self.B[k, t] * product.batch_size
+                )
 
         self.R = ProductMatrix(R, "R - Magazyn produktów")
         self.S = ProductMatrix(S, "S - Sprzedaż")
@@ -208,35 +201,33 @@ class BakerySimulator:
 
     def calculate_profit(self):
 
+        # Przychód.
         revenue = 0
-        production_cost = 0
 
         for k in range(self.num_products):
 
             product = self.products[k + 1]
 
-            # Przychód z faktycznej sprzedaży.
             sold_quantity = np.sum(self.S[k, :])
 
             revenue += sold_quantity * product.price
 
-            # Koszt wszystkich przygotowanych wsadów.
-            # Także tych, które nie zostały upieczone.
-            prepared_batches = (
-                np.sum(self.P[k, :] - self.B[k, :])
-                + np.sum(self.B[k, :])
+        # Koszt przygotowania wszystkich wsadów.
+        prepared_batches = np.count_nonzero(
+            self.p.data, axis=None
+        )
+
+        production_cost = 0
+
+        for product_id in range(1, self.num_products + 1):
+
+            product = self.products[product_id]
+
+            batches = np.count_nonzero(
+                self.p.data == product_id
             )
 
-            # Powyższa suma odpowiada liczbie przygotowanych
-            # wsadów tylko wtedy, gdy doliczymy także wsady
-            # przygotowane w ostatnim slocie.
-            prepared_batches = (
-                np.sum(self.p.data == k + 1)
-            )
-
-            production_cost += (
-                prepared_batches * product.batch_cost
-            )
+            production_cost += batches * product.batch_cost
 
         self.profit = revenue - production_cost
 
@@ -254,7 +245,6 @@ class BakerySimulator:
         self.validate_schedules(p, b)
 
         self.calculate_batches()
-
         self.calculate_sales()
 
         return self.calculate_profit()
@@ -288,16 +278,18 @@ class BakerySimulator:
 
         for k in range(self.num_products):
 
+            product = self.products[k + 1]
+
             print(
-                f"{self.products[k + 1].name}: "
-                f"{self.R[k, -1]}"
+                f"{product.name}: {self.R[k, -1]}"
             )
 
         print("\nPozostałe nieupieczone wsady:")
 
         for k in range(self.num_products):
 
+            product = self.products[k + 1]
+
             print(
-                f"{self.products[k + 1].name}: "
-                f"{self.prepared_end[k]}"
+                f"{product.name}: {self.prepared_end[k]}"
             )

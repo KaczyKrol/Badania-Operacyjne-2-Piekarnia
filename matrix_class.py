@@ -39,7 +39,7 @@ class ScheduleMatrix(Matrix):
     Harmonogram stanowisk lub pieców.
 
     Wartość 0 = brak pracy.
-    Wartość k = produkt o numerze k.
+    Wartość k = wsad produktu o numerze k.
     """
 
     def __init__(self, data, name="Schedule"):
